@@ -225,6 +225,8 @@ footer a{color:var(--muted)}
 
       <h3>Good to know</h3>
       <ul>
+        <li>Outside mainland China there is no shift: Amap, Baidu and the rest use plain WGS-84 there.</li>
+        <li>The <code>@…</code> numbers in a Baidu or Google Maps address are the centre of the map view, not the place’s pin, and can be a few hundred metres off.</li>
         <li>Never convert coordinates that are already WGS-84. That adds the error instead of removing it.</li>
         <li>Results are accurate to a metre or two. The input’s rounding usually matters more: 4 decimal places ≈ 10 m.</li>
         <li>Everything runs in your browser. Only the map loads images from Esri and OpenStreetMap; switch it off with <b>Hide map</b>.</li>
@@ -255,7 +257,20 @@ var CNC = (function () {
   var PI = Math.PI, AX = 6378245.0, EE = 0.00669342162296594323, XPI = PI * 3000 / 180, R = 6378137;
 
   /* ---------- GCJ-02 (public formula used by coordtransform / eviltransform) ---------- */
-  function outOfChina(lat, lng) { return lng < 72.004 || lng > 137.8347 || lat < 0.8293 || lat > 55.8271; }
+  /* Mainland China outline as inclusion / exclusion rectangles [north, west, south, east] — the set widely used
+   * by GCJ-02 converters. Much tighter than the formula's bounding box, which also covers Russia's Far East,
+   * Korea, Mongolia and Taiwan. Approximate within a few km of the border. */
+  var CN_IN = [[49.2204, 79.4462, 42.8899, 96.33], [54.1415, 109.6872, 39.3742, 135.0002], [42.8899, 73.1246, 29.5297, 124.143255],
+    [29.5297, 82.9684, 26.7186, 97.0352], [29.5297, 97.0253, 20.414096, 124.367395], [20.414096, 107.975793, 17.871542, 111.744104]];
+  var CN_OUT = [[25.398623, 119.921265, 21.785006, 122.497559], [22.284, 101.8652, 20.0988, 106.665], [21.5422, 106.4525, 20.4878, 108.051],
+    [55.8175, 109.0323, 50.3257, 119.127], [55.8175, 127.4568, 49.5574, 137.0227], [44.8922, 131.2662, 42.5692, 137.0227]];
+  function inRect(r, lat, lng) { return lat <= r[0] && lat >= r[2] && lng >= r[1] && lng <= r[3]; }
+  function outOfChina(lat, lng) {
+    var i;
+    for (i = 0; i < CN_OUT.length; i++) if (inRect(CN_OUT[i], lat, lng)) return true;
+    for (i = 0; i < CN_IN.length; i++) if (inRect(CN_IN[i], lat, lng)) return false;
+    return true;
+  }
   function tLat(x, y) {
     var r = -100 + 2 * x + 3 * y + 0.2 * y * y + 0.1 * x * y + 0.2 * Math.sqrt(Math.abs(x));
     r += (20 * Math.sin(6 * x * PI) + 20 * Math.sin(2 * x * PI)) * 2 / 3;
@@ -368,12 +383,18 @@ var CNC = (function () {
     if (kind !== 'mc') return choice;
     return { wgs: 'merc', gcj: 'mercgcj', bd: 'bdmc' }[choice] || choice;
   }
+  /* Outside mainland China Baidu uses plain WGS-84 (no GCJ-02, no BD-09 shift). */
+  function bd2wgs(v) { // decide on the converted point, like wgs2bd does, so round trips agree near the border
+    var w = gcj2wgs(bd2gcj(v));
+    return outOfChina(w[0], w[1]) ? v.slice() : w;
+  }
+  function wgs2bd(w) { return outOfChina(w[0], w[1]) ? w.slice() : gcj2bd(wgs2gcj(w)); }
   function toWGS(sys, v) {
     switch (sys) {
       case 'wgs': return v.slice();
       case 'gcj': return gcj2wgs(v);
-      case 'bd': return gcj2wgs(bd2gcj(v));
-      case 'bdmc': return gcj2wgs(bd2gcj(mc2bd(v)));
+      case 'bd': return bd2wgs(v);
+      case 'bdmc': return bd2wgs(mc2bd(v));
       case 'merc': return merc2ll(v);
       case 'mercgcj': return gcj2wgs(merc2ll(v));
     }
@@ -383,8 +404,8 @@ var CNC = (function () {
     switch (sys) {
       case 'wgs': return w.slice();
       case 'gcj': return wgs2gcj(w);
-      case 'bd': return gcj2bd(wgs2gcj(w));
-      case 'bdmc': return bd2mc(gcj2bd(wgs2gcj(w)));
+      case 'bd': return wgs2bd(w);
+      case 'bdmc': return bd2mc(wgs2bd(w));
       case 'merc': return ll2merc(w);
       case 'mercgcj': return ll2merc(wgs2gcj(w));
     }
@@ -409,7 +430,6 @@ var CNC = (function () {
   function specialArea(lat, lng) {
     if (lat > 22.13 && lat < 22.58 && lng > 113.82 && lng < 114.45) return 'Hong Kong';
     if (lat > 22.10 && lat < 22.22 && lng > 113.52 && lng < 113.61) return 'Macau';
-    if (lat > 21.85 && lat < 25.35 && lng > 119.95 && lng < 122.10) return 'Taiwan';
     if (lat > 24.35 && lat < 24.55 && lng > 118.20 && lng < 118.50) return 'Kinmen (Taiwan)';
     return null;
   }
@@ -462,7 +482,7 @@ var CNC = (function () {
     if (/(^|\.)baidu\.com$/.test(host)) {
       r.provider = 'Baidu Maps'; r.sys = 'bd'; r.why = 'Baidu Maps link';
       var ct = (param('coord_type', 'coordtype', 'coordType') || '').toLowerCase();
-      if ((m = href.match(new RegExp('@(' + NUM + '),(' + NUM + ')')))) set([parseFloat(m[1]), parseFloat(m[2])], 'xy');
+      if ((m = href.match(new RegExp('@(' + NUM + '),(' + NUM + ')')))) { set([parseFloat(m[1]), parseFloat(m[2])], 'xy'); r.center = true; }
       set(pair(param('latlng')), 'latlng');
       var loc = param('location', 'center', 'origin', 'destination');
       if (loc) { var lm = loc.match(/latlng:([^|]+)/); set(pair(lm ? lm[1] : loc), 'latlng'); }
@@ -490,7 +510,7 @@ var CNC = (function () {
       if ((m = href.match(new RegExp('!3d(' + NUM + ')!4d(' + NUM + ')')))) set([parseFloat(m[1]), parseFloat(m[2])], 'latlng');
       set(pair(param('q', 'query', 'll', 'center', 'destination', 'daddr')), 'latlng');
       if ((m = href.match(new RegExp('/(?:place|search|dir)/(' + NUM + ')\\s*,\\s*\\+?(' + NUM + ')')))) set([parseFloat(m[1]), parseFloat(m[2])], 'latlng');
-      if ((m = href.match(new RegExp('@(' + NUM + '),(' + NUM + ')')))) set([parseFloat(m[1]), parseFloat(m[2])], 'latlng');
+      if (r.a === null && (m = href.match(new RegExp('@(' + NUM + '),(' + NUM + ')')))) { set([parseFloat(m[1]), parseFloat(m[2])], 'latlng'); r.center = true; }
     } else if (/(^|\.)openstreetmap\.org$/.test(host) || /(^|\.)osm\.org$/.test(host)) {
       r.provider = 'OpenStreetMap'; r.sys = 'wgs'; r.why = 'OpenStreetMap link (always WGS-84)';
       if (param('mlat') && param('mlon')) set([parseFloat(param('mlat')), parseFloat(param('mlon'))], 'latlng');
@@ -508,6 +528,7 @@ var CNC = (function () {
       if (COORD_TYPES[ct2]) { r.sys = COORD_TYPES[ct2]; r.why = 'link says ' + ct2; }
       if (r.a === null) { var any = pair(href); if (any) set(any, null); }
     }
+    if (r.center) notes.push('The <b>@…</b> numbers in this link are the <b>centre of the map view</b>, not the place’s pin. With the app’s side panel open, the centre is often a few hundred metres to one side of the place. For an exact point, use the app’s share button or right-click the pin and copy its coordinates.');
     if (r.a === null) {
       if (!notes.length) notes.push('No coordinates found in this ' + r.provider + ' link. Place links (…/place/name) often only carry an ID — use “Share” → “Copy coordinates” in the app, or right-click the map.');
       r.notes = notes;
@@ -593,7 +614,13 @@ var CNC = (function () {
     var res = { ok: false, empty: !s, input: s, kind: null, v: null, sys: null, why: '', provider: null, order: null, orderWhy: '', notes: [], error: '' };
     if (!s) return res;
     var r = looksLikeURL(s) ? parseURL(s) : null;
-    if (!r) r = parseText(s);
+    if (!r) {
+      r = parseText(s);
+      if (/@\s*[-+]?\d+(?:\.\d+)?\s*,\s*[-+]?\d+(?:\.\d+)?\s*,\s*\d+(?:\.\d+)?z/i.test(s)) {
+        r.notes.push('Numbers in the <b>@x,y,zoom</b> form are the <b>centre of the map view</b>, not the place’s pin, and can be a few hundred metres off. For an exact point, use the app’s share button or copy the pin’s coordinates.');
+        if (Math.abs(r.a) > 360) { r.order = 'xy'; r.orderWhy = 'Baidu address format @x,y'; if (!r.sys) { r.sys = 'bd'; r.why = 'Baidu map address (@x,y,zoom in metres)'; } }
+      }
+    }
     res.sys = r.sys; res.why = r.why; res.provider = r.provider;
     res.notes = (r.notes || []).filter(Boolean);
     if (r.a === null || isNaN(r.a) || isNaN(r.b)) { res.error = res.notes.length ? '' : 'No coordinates found. Paste two numbers (latitude and longitude), a DMS string, or a map link.'; return res; }
@@ -603,8 +630,10 @@ var CNC = (function () {
     var order = r.order, why = r.orderWhy || (r.order ? (r.labelled ? 'labelled lat / lng' : 'link format') : '');
     if (mc) {
       if (order !== 'xy' && order !== 'yx') {
-        order = Math.abs(a) >= Math.abs(b) ? 'xy' : 'yx';
-        why = 'x (easting) is the larger number in China';
+        // Metres are normally written x, y. Swap only when the written order lands outside China and the swapped one inside.
+        var inCN = function (m) { var ll = mc2bd(m); return !outOfChina(ll[0], ll[1]); };
+        if (!inCN([a, b]) && inCN([b, a])) { order = 'yx'; why = 'only y, x lands in China'; }
+        else { order = 'xy'; why = 'metres are written x, y'; }
       }
       if (forceOrder === 'lnglat') { order = 'xy'; why = 'set manually'; } else if (forceOrder === 'latlng') { order = 'yx'; why = 'set manually'; }
       res.v = order === 'xy' ? [a, b] : [b, a];
@@ -778,7 +807,7 @@ function render() {
 function areaNotices(w, nt) {
   const area = C.specialArea(w[0], w[1]);
   if (area) nt.append(el('div', { class: 'notice', html: `This point is in <b>${area}</b>, where the GCJ-02 rule does not apply. Google, Apple and OpenStreetMap use plain WGS-84 there, but Amap and Baidu may still shift it. If the source was Google or Apple, choose <b>WGS-84</b>.` }));
-  else if (C.outOfChina(w[0], w[1])) nt.append(el('div', { class: 'notice', html: 'This point is outside China. There, GCJ-02 is identical to WGS-84 and only Baidu’s own offset (BD-09) applies.' }));
+  else if (C.outOfChina(w[0], w[1])) nt.append(el('div', { class: 'notice', html: 'This point is outside mainland China. There all apps, Baidu included, use plain WGS-84, so the coordinates are not shifted.' }));
 }
 
 function renderKnown(p, choice, src, naive, ans, nt) {
